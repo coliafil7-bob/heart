@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Neon Particle Heart</title>
+    <!-- Telegram Web App SDK -->
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+        /* Базовый сброс и настройка полноэкранного режима для мобильных устройств */
+        *, *::before, *::after {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        html, body {
+            width: 100%;
+            height: 100dvh;
+            overflow: hidden;
+            background-color: #0a060a;
+            /* Глубокий бархатный градиент для объема фона */
+            background-image: radial-gradient(circle at 50% 50%, #1d0914 0%, #0a060a 70%, #050205 100%);
+            user-select: none;
+            -webkit-user-select: none;
+            touch-action: none;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            /* Легкое размытие и усиление яркости для неонового сияния */
+            filter: contrast(1.05) brightness(1.05);
+        }
+    </style>
+</head>
+<body>
+    <canvas id="heartCanvas"></canvas>
+
+    <script>
+        // --- 1. Интеграция с Telegram Web App SDK ---
+        const tg = window.Telegram?.WebApp;
+        if (tg) {
+            try {
+                tg.ready();
+                tg.expand();
+                // Настраиваем цвета шапки и фона под темную бархатную тему
+                tg.setHeaderColor('#0a060a');
+                tg.setBackgroundColor('#0a060a');
+                if (tg.disableVerticalSwipes) {
+                    tg.disableVerticalSwipes();
+                }
+            } catch (e) {
+                console.warn('Telegram WebApp initialization warning:', e);
+            }
+        }
+
+        // Функция безопасного вызова тактильной отдачи (Haptic Feedback)
+        function triggerHaptic(type = 'light') {
+            try {
+                if (tg?.HapticFeedback) {
+                    tg.HapticFeedback.impactOccurred(type);
+                }
+            } catch (e) {
+                // Игнорируем, если открыто вне Telegram
+            }
+        }
+
+        // --- 2. Настройка Canvas и адаптивности ---
+        const canvas = document.getElementById('heartCanvas');
+        const ctx = canvas.getContext('2d', { alpha: false });
+
+        let width = 0;
+        let height = 0;
+        let dpr = 1;
+        let heartScale = 12;
+
+        // Состояние курсора / касания
+        const pointer = {
+            x: -9999,
+            y: -9999,
+            isActive: false
+        };
+
+        // Массив волн-импульсов при клике/тапе
+        const ripples = [];
+
+        // Массивы частиц
+        const heartParticles = [];
+        const bokehParticles = [];
+
+        // Палитра нежно-розовых, малиновых и теплых коралловых оттенков
+        const PALETTE = [
+            { r: 255, g: 105, b: 180 }, // Нежно-розовый (Hot Pink)
+            { r: 255, g: 45,  b: 110 }, // Неоновый малиновый
+            { r: 255, g: 127, b: 115 }, // Теплый коралл
+            { r: 255, g: 182, b: 193 }, // Светлый пастельно-розовый
+            { r: 225, g: 29,  b: 72  }  // Глубокий рубиново-малиновый
+        ];
+
+        function resize() {
+            dpr = Math.min(window.devicePixelRatio || 1, 2);
+            width = window.innerWidth;
+            height = window.innerHeight;
+
+            canvas.width = width * dpr;
+            canvas.height = height * dpr;
+            canvas.style.width = `${width}px`;
+            canvas.style.height = `${height}px`;
+
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+            // Автоматический подбор размера сердца под любой экран телефона
+            const minDim = Math.min(width, height);
+            heartScale = minDim / 38;
+        }
+
+        // Параметрическое уравнение идеального сердца
+        function getHeartPoint(t) {
+            const x = 16 * Math.pow(Math.sin(t), 3);
+            const y = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
+            return { x, y };
+        }
+
+        // --- 3. Классы частиц ---
+        class HeartParticle {
+            constructor() {
+                this.reset(true);
+            }
+
+            reset(initial = false) {
+                const t = Math.random() * Math.PI * 2;
+                const pos = getHeartPoint(t);
+
+                // Распределение: больше частиц ближе к контуру для четкого силуэта,
+                // часть заполняет объем внутри
+                const spread = Math.pow(Math.random(), 0.35);
+                // Легкая объемная толщина (Z-глубина от -1 до 1)
+                const z = (Math.random() - 0.5) * 2;
+
+                this.baseX = pos.x * spread;
+                this.baseY = pos.y * spread;
+                this.z = z;
+
+                // Смещение от физики (взаимодействие и волны)
+                this.offsetX = 0;
+                this.offsetY = 0;
+                this.vx = 0;
+                this.vy = 0;
+
+                // Индивидуальные параметры мерцания
+                this.size = 1.1 + Math.random() * 2.4 * (0.6 + 0.4 * (1 - Math.abs(z)));
+                this.baseAlpha = 0.35 + Math.random() * 0.6;
+                this.twinkleSpeed = 0.015 + Math.random() * 0.03;
+                this.twinklePhase = Math.random() * Math.PI * 2;
+
+                // Выбор цвета из палитры
+                this.color = PALETTE[Math.floor(Math.random() * PALETTE.length)];
+                // Добавляем немного теплого света для частиц на переднем плане
+                if (Math.random() < 0.15) {
+                    this.color = { r: 255, g: 230, b: 235 };
+                }
+
+                this.x = width / 2 + this.baseX * heartScale;
+                this.y = height / 2 + this.baseY * heartScale;
+            }
+
+            update(beatScale, time) {
+                const cx = width / 2;
+                const cy = height / 2 - heartScale * 1.2; // Небольшой оптический сдвиг вверх
+
+                // Целевая позиция с учетом пульсации и легкого 3D-покачивания
+                const swayX = Math.sin(time * 0.8 + this.baseY * 0.1) * (this.z * 2.5);
+                const targetX = cx + (this.baseX * heartScale * beatScale) + swayX;
+                const targetY = cy + (this.baseY * heartScale * beatScale);
+
+                // Плавное возвращение (эффект пружины)
+                const spring = 0.065;
+                const friction = 0.84;
+
+                this.vx += (targetX - this.x) * spring;
+                this.vy += (targetY - this.y) * spring;
+
+                // Взаимодействие с пальцем/курсором (деликатное отклонение)
+                if (pointer.isActive) {
+                    const dx = this.x - pointer.x;
+                    const dy = this.y - pointer.y;
+                    const dist = Math.hypot(dx, dy);
+                    const radius = Math.min(width, height) * 0.22;
+
+                    if (dist < radius && dist > 0.1) {
+                        const force = (1 - dist / radius) * 3.8;
+                        this.vx += (dx / dist) * force;
+                        this.vy += (dy / dist) * force;
+                    }
+                }
+
+                // Воздействие волн от тапов (импульс)
+                for (let i = 0; i < ripples.length; i++) {
+                    const r = ripples[i];
+                    const dx = this.x - r.x;
+                    const dy = this.y - r.y;
+                    const dist = Math.hypot(dx, dy);
+                    const band = 55; // Ширина фронта волны
+
+                    if (Math.abs(dist - r.radius) < band && dist > 0.1) {
+                        const waveFactor = (1 - Math.abs(dist - r.radius) / band) * r.strength;
+                        this.vx += (dx / dist) * waveFactor;
+                        this.vy += (dy / dist) * waveFactor;
+                    }
+                }
+
+                this.vx *= friction;
+                this.vy *= friction;
+
+                this.x += this.vx;
+                this.y += this.vy;
+            }
+
+            draw(ctx, time, beatGlow) {
+                const twinkle = 0.72 + 0.28 * Math.sin(time * this.twinkleSpeed * 60 + this.twinklePhase);
+                const alpha = Math.min(1, this.baseAlpha * twinkle * (0.85 + beatGlow * 0.35));
+
+                ctx.fillStyle = `rgba(${this.color.r}, ${this.color.g}, ${this.color.b}, ${alpha})`;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size * (0.95 + beatGlow * 0.18), 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+
+        // Фоновые парящие искорки / боке
+        class BokehParticle {
+            constructor() {
+                this.reset();
+            }
+
+            reset() {
+                this.x = Math.random() * width;
+                this.y = Math.random() * height;
+                this.radius = 1 + Math.random() * 3.5;
+                this.vy = -0.15 - Math.random() * 0.35;
+                this.vx = (Math.random() - 0.5) * 0.25;
+                this.alpha = 0.08 + Math.random() * 0.28;
+                this.phase = Math.random() * Math.PI * 2;
+                this.speed = 0.008 + Math.random() * 0.018;
+                this.color = PALETTE[Math.floor(Math.random() * PALETTE.length)];
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.phase += this.speed;
+
+                if (this.y < -20 || this.x < -20 || this.x > width + 20) {
+                    this.x = Math.random() * width;
+                    this.y = height + 20;
+                }
+            }
+
+            draw(ctx) {
+                const currentAlpha = this.alpha * (0.5 + 0.5 * Math.sin(this.phase));
+                const grad = ctx.createRadialGradient(
+                    this.x, this.y, 0,
+                    this.x, this.y, this.radius * 3
+                );
+                grad.addColorStop(0, `rgba(${this.color.r}, ${this.color.g}, ${this.color.b}, ${currentAlpha})`);
+                grad.addColorStop(1, `rgba(${this.color.r}, ${this.color.g}, ${this.color.b}, 0)`);
+
+                ctx.fillStyle = grad;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius * 3, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+
+        // Инициализация частиц
+        function initParticles() {
+            heartParticles.length = 0;
+            bokehParticles.length = 0;
+
+            // Оптимальное количество для плавных 60fps на смартфонах
+            const count = width < 600 ? 1100 : 1600;
+            for (let i = 0; i < count; i++) {
+                heartParticles.push(new HeartParticle());
+            }
+
+            for (let i = 0; i < 45; i++) {
+                bokehParticles.push(new BokehParticle());
+            }
+        }
+
+        // --- 4. Органичное сердцебиение (двойной удар: тук-тук) ---
+        function getHeartbeat(time) {
+            // Цикл длится ~1.55 секунды
+            const cycle = (time * 0.65) % 1;
+            // Первый основной удар
+            const beat1 = Math.exp(-Math.pow((cycle - 0.14) / 0.055, 2));
+            // Второй мягкий удар
+            const beat2 = 0.58 * Math.exp(-Math.pow((cycle - 0.30) / 0.065, 2));
+            // Плавное дыхание
+            const breath = 0.03 * Math.sin(time * 1.3);
+
+            const pulse = beat1 + beat2;
+            return {
+                scale: 1 + pulse * 0.14 + breath,
+                glow: pulse
+            };
+        }
+
+        // --- 5. Обработка касаний и кликов ---
+        function addRipple(x, y) {
+            ripples.push({
+                x,
+                y,
+                radius: 10,
+                strength: 9.5,
+                maxRadius: Math.max(width, height) * 0.65
+            });
+            triggerHaptic('light');
+        }
+
+        function handlePointerDown(e) {
+            const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+            const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+            pointer.x = clientX;
+            pointer.y = clientY;
+            pointer.isActive = true;
+            addRipple(clientX, clientY);
+        }
+
+        function handlePointerMove(e) {
+            const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+            const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+            pointer.x = clientX;
+            pointer.y = clientY;
+            pointer.isActive = true;
+        }
+
+        function handlePointerUp() {
+            pointer.isActive = false;
+            pointer.x = -9999;
+            pointer.y = -9999;
+        }
+
+        canvas.addEventListener('mousedown', handlePointerDown);
+        canvas.addEventListener('mousemove', handlePointerMove);
+        window.addEventListener('mouseup', handlePointerUp);
+
+        canvas.addEventListener('touchstart', handlePointerDown, { passive: true });
+        canvas.addEventListener('touchmove', handlePointerMove, { passive: true });
+        window.addEventListener('touchend', handlePointerUp);
+        window.addEventListener('touchcancel', handlePointerUp);
+
+        window.addEventListener('resize', () => {
+            resize();
+        });
+
+        // --- 6. Основной цикл анимации (60fps) ---
+        let startTime = performance.now();
+
+        function animate(now) {
+            const time = (now - startTime) * 0.001;
+
+            // Мягкое затухание кадра для плавного шлейфа (остаточное свечение)
+            ctx.globalCompositeOperation = 'source-over';
+            ctx.fillStyle = 'rgba(10, 6, 10, 0.28)';
+            ctx.fillRect(0, 0, width, height);
+
+            const beat = getHeartbeat(time);
+            const cx = width / 2;
+            const cy = height / 2 - heartScale * 1.2;
+
+            // Фоновое бархатное свечение в центре за сердцем
+            const glowRadius = heartScale * (24 + beat.glow * 8);
+            const bgGlow = ctx.createRadialGradient(cx, cy, 0, cx, cy, glowRadius);
+            bgGlow.addColorStop(0, `rgba(255, 45, 110, ${0.18 + beat.glow * 0.14})`);
+            bgGlow.addColorStop(0.45, `rgba(180, 20, 80, ${0.07 + beat.glow * 0.05})`);
+            bgGlow.addColorStop(1, 'rgba(10, 6, 10, 0)');
+
+            ctx.fillStyle = bgGlow;
+            ctx.beginPath();
+            ctx.arc(cx, cy, glowRadius, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Аддитивное смешивание для неонового сияния частиц
+            ctx.globalCompositeOperation = 'lighter';
+
+            // Обновление и отрисовка фоновых искорок боке
+            for (let i = 0; i < bokehParticles.length; i++) {
+                const p = bokehParticles[i];
+                p.update();
+                p.draw(ctx);
+            }
+
+            // Обновление волн-импульсов
+            for (let i = ripples.length - 1; i >= 0; i--) {
+                const r = ripples[i];
+                r.radius += 11;
+                r.strength *= 0.945;
+                if (r.radius > r.maxRadius || r.strength < 0.15) {
+                    ripples.splice(i, 1);
+                }
+            }
+
+            // Обновление и отрисовка частиц сердца
+            for (let i = 0; i < heartParticles.length; i++) {
+                const p = heartParticles[i];
+                p.update(beat.scale, time);
+                p.draw(ctx, time, beat.glow);
+            }
+
+            requestAnimationFrame(animate);
+        }
+
+        // Запуск после загрузки окна
+        window.onload = function () {
+            resize();
+            initParticles();
+            requestAnimationFrame(animate);
+        };
+    </script>
+</body>
+</html>
